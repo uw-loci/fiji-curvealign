@@ -10,7 +10,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 
 import org.apposed.appose.Appose;
-import org.apposed.appose.NDArray;
 import org.apposed.appose.Service;
 import org.apposed.appose.Service.Task;
 import org.apposed.appose.Service.TaskStatus;
@@ -26,20 +25,14 @@ import org.scijava.ui.UIService;
 
 import net.imagej.Dataset;
 import net.imagej.DatasetService;
-import net.imagej.ImgPlus;
-import net.imagej.axis.Axes;
-import net.imagej.axis.AxisType;
 import net.imglib2.Cursor;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.appose.ShmImg;
 import net.imglib2.img.Img;
 import net.imglib2.img.array.ArrayImgs;
-import net.imglib2.type.numeric.ARGBType;
 import net.imglib2.type.numeric.RealType;
-import net.imglib2.type.numeric.integer.UnsignedIntType;
 import net.imglib2.type.numeric.real.FloatType;
-import net.imglib2.util.ImgUtil;
 
 @Plugin(type = Command.class, menuPath = "Plugins>CurveAlign>Curvelets")
 public class CurveletsCommand implements Command {
@@ -118,35 +111,41 @@ public class CurveletsCommand implements Command {
 			inputs.put("distance_threshold", distanceThreshold);
 
 			final Task task = python.task(readWorkerScript(), inputs);
-			task.listen((final TaskEvent event) -> {
-				if (event.message != null && !event.message.isBlank()) {
-					statusTask.setStatusMessage(event.message);
+			try (SharedOutputImages outputs = new SharedOutputImages(task.outputs)) {
+				task.listen((final TaskEvent event) -> {
+					if (event.message != null && !event.message.isBlank()) {
+						statusTask.setStatusMessage(event.message);
+					}
+					if (event.maximum > 0) {
+						statusTask.setProgressMaximum(event.maximum);
+						statusTask.setProgressValue(event.current);
+					}
+				});
+				statusTask.setCancelCallBack(task::cancel);
+				statusTask.setStatusMessage("Running CurveAlign...");
+				task.start();
+				task.waitFor();
+				if (task.status != TaskStatus.COMPLETE) {
+					throw new IllegalStateException("CurveAlign Python task failed: " + task.error);
 				}
-				if (event.maximum > 0) {
-					statusTask.setProgressMaximum(event.maximum);
-					statusTask.setProgressValue(event.current);
+				statusTask.setStatusMessage("Opening CurveAlign results in Fiji...");
+				final Dataset resultOverlay = outputs.color("overlay", "Curvelets overlay", datasetService);
+				final Dataset resultHeatmap = outputs.color("heatmap", "Curvelets heatmap", datasetService);
+				final Dataset resultReconstruction = task.outputs.get("reconstruction") == null ? null :
+					outputs.floats("reconstruction", "Curvelet reconstruction", datasetService);
+				final String resultSummary = (String) task.outputs.get("summary");
+				outputs.retain();
+				overlay = resultOverlay;
+				heatmap = resultHeatmap;
+				reconstruction = resultReconstruction;
+				summary = resultSummary;
+				if (uiService != null) {
+					uiService.show(overlay);
+					uiService.show(heatmap);
+					if (reconstruction != null) uiService.show(reconstruction);
 				}
-			});
-			statusTask.setCancelCallBack(task::cancel);
-			statusTask.setStatusMessage("Running CurveAlign...");
-			task.start();
-			task.waitFor();
-			if (task.status != TaskStatus.COMPLETE) {
-				throw new IllegalStateException("CurveAlign Python task failed: " + task.error);
 			}
-			statusTask.setStatusMessage("Copying CurveAlign results into Fiji...");
-			overlay = copyColorImage((NDArray) task.outputs.get("overlay"), "Curvelets overlay");
-			heatmap = copyColorImage((NDArray) task.outputs.get("heatmap"), "Curvelets heatmap");
-			final NDArray reconstructionArray = (NDArray) task.outputs.get("reconstruction");
-			if (reconstructionArray != null) {
-				reconstruction = copyFloatImage(reconstructionArray, "Curvelet reconstruction");
-			}
-			summary = (String) task.outputs.get("summary");
-			if (uiService != null) {
-				uiService.show(overlay);
-				uiService.show(heatmap);
-				if (reconstruction != null) uiService.show(reconstruction);
-			}
+
 			statusTask.setStatusMessage("CurveAlign complete");
 		}
 		catch (final InterruptedException e) {
@@ -163,46 +162,6 @@ public class CurveletsCommand implements Command {
 			sharedImage.close();
 			if (sharedMask != null) sharedMask.close();
 		}
-	}
-
-	private Dataset copyColorImage(final NDArray array, final String name) {
-		final ShmImg<UnsignedIntType> shared = new ShmImg<>(array);
-		try {
-			if (shared.numDimensions() != 2) {
-				throw new IllegalArgumentException("Expected a 2D packed color image.");
-			}
-			final Img<ARGBType> copy = ArrayImgs.argbs(shared.dimension(0), shared.dimension(1));
-			final Cursor<UnsignedIntType> source = shared.cursor();
-			final Cursor<ARGBType> destination = copy.cursor();
-			while (source.hasNext()) {
-				source.fwd();
-				destination.fwd();
-				destination.get().set((int) source.get().getIntegerLong());
-			}
-			return datasetService.create(new ImgPlus<ARGBType>(
-				copy, name, new AxisType[] { Axes.X, Axes.Y }));
-		}
-		finally {
-			releaseOutputArray(array, shared);
-		}
-	}
-
-	private Dataset copyFloatImage(final NDArray array, final String name) {
-		final ShmImg<FloatType> shared = new ShmImg<>(array);
-		try {
-			final Img<FloatType> copy = ArrayImgs.floats(shared.dimensionsAsLongArray());
-			ImgUtil.copy(shared, copy);
-			return datasetService.create(new ImgPlus<FloatType>(
-				copy, name, new AxisType[] { Axes.X, Axes.Y }));
-		}
-		finally {
-			releaseOutputArray(array, shared);
-		}
-	}
-
-	private static void releaseOutputArray(final NDArray array, final ShmImg<?> shared) {
-		array.shm().unlinkOnClose(true);
-		shared.close();
 	}
 
 	private File configuredPythonEnvironment() {

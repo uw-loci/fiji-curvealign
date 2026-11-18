@@ -40,3 +40,30 @@ mvn verify
 ```
 
 The Maven project includes the SciJava, ImageJ, Appose, and ImgLib2-Appose APIs.
+
+## Output image memory
+
+Overlay, heatmap, and reconstruction datasets now wrap the Appose shared-memory
+pixels directly, using ImgLib2-Appose. Packed `uint32` color pixels are interpreted
+as ARGB and exposed through ImageJ2 RGB channel views; float32 reconstruction
+pixels use the same shared buffer. Neither path creates a Java pixel-array copy.
+The Python adapter still copies its NumPy results into shared memory.
+
+The Java mapping remains valid after the Python worker closes. Its lifetime is
+attached to the backing direct buffer, so datasets, derived views, cursors, and
+NIO buffer views can retain the pixels independently of the original command or
+window. A Java Cleaner closes/unlinks the mapping after the last storage
+reference is garbage-collected. Closing a window alone does not force cleanup
+while another consumer still holds the data; reclamation timing depends on GC.
+Received outputs that are unused, or rejected before publication, are released
+when the output scope closes. Do not explicitly close the underlying Appose
+array while a retained image/view is still in use.
+
+`mvn verify` checks shared pixel access, RGB channels, non-square array layout,
+retained-view lifetime, and cleanup. These tests allocate native shared memory.
+To also test Python-created outputs after the worker closes, use an environment
+containing Appose and NumPy (CurveLab and tme-quant are not needed for this test):
+
+```shell
+mvn verify -Dcurvealign.pythonEnvironment=/absolute/path/to/.venv
+```
