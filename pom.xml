@@ -94,6 +94,10 @@
 			<artifactId>scijava-common</artifactId>
 		</dependency>
 		<dependency>
+			<groupId>org.scijava</groupId>
+			<artifactId>scijava-table</artifactId>
+		</dependency>
+		<dependency>
 			<groupId>net.imagej</groupId>
 			<artifactId>imagej-common</artifactId>
 		</dependency>
