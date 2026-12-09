@@ -21,6 +21,7 @@ import org.scijava.command.CommandService;
 import org.scijava.plugin.Parameter;
 import org.scijava.plugin.Plugin;
 import org.scijava.prefs.PrefService;
+import org.scijava.table.GenericTable;
 import org.scijava.task.TaskService;
 import org.scijava.ui.UIService;
 
@@ -53,7 +54,11 @@ public class CurveletsCommand implements Command {
 		description = "Only used when Use boundary mask is enabled.")
 	private Dataset boundaryMask;
 
-	@Parameter(label = "Analysis output directory (tables and plots)", style = "directory")
+	@Parameter(label = "Save analysis files to disk")
+	private boolean saveAnalysisFiles;
+
+	@Parameter(label = "Output directory", style = "directory", required = false,
+		description = "Used only when Save analysis files to disk is enabled.")
 	private File outputDirectory;
 
 	@Parameter(label = "Curvelet coefficients to keep", min = "0.0", max = "1.0")
@@ -79,6 +84,18 @@ public class CurveletsCommand implements Command {
 
 	@Parameter(type = ItemIO.OUTPUT, label = "Fiber summary")
 	private String summary;
+
+	@Parameter(type = ItemIO.OUTPUT, label = "Fiber features")
+	private GenericTable fiberFeatures;
+
+	@Parameter(type = ItemIO.OUTPUT, label = "Angle histogram")
+	private GenericTable angleHistogram;
+
+	@Parameter(type = ItemIO.OUTPUT, label = "Heatmap values")
+	private GenericTable heatmapValues;
+
+	@Parameter(type = ItemIO.OUTPUT, label = "Boundary summary", required = false)
+	private GenericTable boundarySummary;
 
 	@Parameter
 	private DatasetService datasetService;
@@ -111,7 +128,8 @@ public class CurveletsCommand implements Command {
 			inputs.put("img", sharedImage.ndArray());
 			inputs.put("boundary_mask", sharedMask == null ? null : sharedMask.ndArray());
 			inputs.put("img_name", imageName());
-			inputs.put("output_dir", outputDirectory.getAbsolutePath());
+			inputs.put("save_files", saveAnalysisFiles);
+			inputs.put("output_dir", saveAnalysisFiles ? outputDirectory.getAbsolutePath() : null);
 			inputs.put("keep", keep);
 			inputs.put("fiber_mode", fiberMode);
 			inputs.put("fire_dir", fireDirectory == null ? null : fireDirectory.getAbsolutePath());
@@ -142,10 +160,19 @@ public class CurveletsCommand implements Command {
 				reconstruction = copyFloatImage(reconstructionArray, "Curvelet reconstruction");
 			}
 			summary = (String) task.outputs.get("summary");
+			fiberFeatures = ResultTables.fromApposePayload(task.outputs.get("fiber_features"));
+			angleHistogram = ResultTables.fromApposePayload(task.outputs.get("angle_histogram"));
+			heatmapValues = ResultTables.fromApposePayload(task.outputs.get("heatmap_values"));
+			final Object boundaryPayload = task.outputs.get("boundary_summary");
+			boundarySummary = boundaryPayload == null ? null : ResultTables.fromApposePayload(boundaryPayload);
 			if (uiService != null) {
 				uiService.show(overlay);
 				uiService.show(heatmap);
 				if (reconstruction != null) uiService.show(reconstruction);
+				uiService.show("Fiber features", fiberFeatures);
+				uiService.show("Angle histogram", angleHistogram);
+				uiService.show("Heatmap values", heatmapValues);
+				if (boundarySummary != null) uiService.show("Boundary summary", boundarySummary);
 			}
 			statusTask.setStatusMessage("CurveAlign complete");
 		}
@@ -252,11 +279,20 @@ public class CurveletsCommand implements Command {
 		if (!ConfigurePythonEnvironmentCommand.isPythonEnvironment(pythonEnvironment)) {
 			throw new IllegalArgumentException("Python environment directory does not exist: " + pythonEnvironment);
 		}
-		if (!outputDirectory.isDirectory() && !outputDirectory.mkdirs()) {
-			throw new IllegalArgumentException("Could not create output directory: " + outputDirectory);
-		}
+		validateOutputDirectory(saveAnalysisFiles, outputDirectory);
 		if (fiberMode != 0 && (fireDirectory == null || !fireDirectory.isDirectory())) {
 			throw new IllegalArgumentException("FIRE modes require a CT-FIRE results directory.");
+		}
+	}
+
+	static void validateOutputDirectory(final boolean saveAnalysisFiles, final File outputDirectory) {
+		if (!saveAnalysisFiles) return;
+		if (outputDirectory == null) {
+			throw new IllegalArgumentException(
+				"Choose an output directory, or turn off Save analysis files to disk.");
+		}
+		if (!outputDirectory.isDirectory() && !outputDirectory.mkdirs()) {
+			throw new IllegalArgumentException("Could not create output directory: " + outputDirectory);
 		}
 	}
 
