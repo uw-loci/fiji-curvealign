@@ -12,10 +12,11 @@ CurveLab itself is not distributed with this plugin.
 
 In Fiji, run **Plugins > CurveAlign > Curvelets**, choose a 2D scalar input image, and
 select the tme-quant checkout's `.venv` directory as the Python environment.
-The command displays the overlay, heatmap, reconstruction, and the fiber-feature,
-angle-histogram, and heatmap-value tables. When a boundary mask is used, it also
-displays the boundary summary. FIRE modes additionally require a CT-FIRE results
-directory; boundary analysis accepts a matching 2D mask.
+The dialog's **Outputs to show** section has an Images column and a Tables column. Checked results open in two windows,
+**CurveAlign images** and **CurveAlign tables**, with one tab per result. Unchecked
+results are not shown. When a boundary mask is used, the boundary summary can be
+included. FIRE modes additionally require a CT-FIRE results directory; boundary
+analysis accepts a matching 2D mask.
 
 Analysis stays in memory unless **Save analysis files to disk** is checked. Checking
 it requires an output directory and writes the TIFF, CSV, and Excel files there.
