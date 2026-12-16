@@ -6,15 +6,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-import javax.swing.ImageIcon;
 import javax.swing.JComponent;
 import javax.swing.JFrame;
-import javax.swing.JLabel;
-import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JTable;
 import javax.swing.JTextArea;
-import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.WindowConstants;
 import javax.swing.table.DefaultTableModel;
@@ -100,11 +96,36 @@ final class ResultWindows {
 		final Dataset reconstruction)
 	{
 		final List<String> names = new ArrayList<>();
-		final List<JComponent> tabs = new ArrayList<>();
-		addImage(names, tabs, "Overlay", overlay);
-		addImage(names, tabs, "Heatmap", heatmap);
-		addImage(names, tabs, "Reconstruction", reconstruction);
-		show("CurveAlign images", names, tabs, 0);
+		final List<BufferedImage> rendered = new ArrayList<>();
+		addImage(names, rendered, "Overlay", overlay);
+		addImage(names, rendered, "Heatmap", heatmap);
+		addImage(names, rendered, "Reconstruction", reconstruction);
+		if (rendered.isEmpty()) return;
+
+		SwingUtilities.invokeLater(() -> {
+			final ZoomSupport.ZoomModel model = new ZoomSupport.ZoomModel(
+				ZoomSupport.MIN_IMAGE_ZOOM,
+				ZoomSupport.MAX_IMAGE_ZOOM,
+				ZoomSupport.IMAGE_STEP_FACTOR);
+			final List<ZoomSupport.ZoomableImageView> views = new ArrayList<>();
+			final List<JComponent> tabs = new ArrayList<>();
+			for (final BufferedImage image : rendered) {
+				final ZoomSupport.ZoomableImageView view = new ZoomSupport.ZoomableImageView(image, model);
+				views.add(view);
+				tabs.add(view.getComponent());
+			}
+			final JTabbedPane pane = new JTabbedPane();
+			for (int i = 0; i < tabs.size(); i++) {
+				pane.addTab(names.get(i), tabs.get(i));
+			}
+			final Runnable fitSelected = () -> {
+				final int index = pane.getSelectedIndex();
+				if (index >= 0 && index < views.size()) {
+					views.get(index).fitToViewport();
+				}
+			};
+			openZoomableFrame("CurveAlign images", pane, model, fitSelected, 0);
+		});
 	}
 
 	static void showTables(
@@ -115,43 +136,64 @@ final class ResultWindows {
 		final GenericTable boundarySummary)
 	{
 		final List<String> names = new ArrayList<>();
-		final List<JComponent> tabs = new ArrayList<>();
+		final List<Object> contents = new ArrayList<>();
 		if (summary != null) {
 			names.add("Summary");
-			final JTextArea text = new JTextArea(summary);
-			text.setEditable(false);
-			text.setLineWrap(true);
-			text.setWrapStyleWord(true);
-			tabs.add(new JScrollPane(text));
+			contents.add(summary);
 		}
-		addTable(names, tabs, "Fiber features", fiberFeatures);
-		addTable(names, tabs, "Angle histogram", angleHistogram);
-		addTable(names, tabs, "Heatmap values", heatmapValues);
-		addTable(names, tabs, "Boundary summary", boundarySummary);
-		show("CurveAlign tables", names, tabs, 40);
+		addTableContent(names, contents, "Fiber features", fiberFeatures);
+		addTableContent(names, contents, "Angle histogram", angleHistogram);
+		addTableContent(names, contents, "Heatmap values", heatmapValues);
+		addTableContent(names, contents, "Boundary summary", boundarySummary);
+		if (contents.isEmpty()) return;
+
+		SwingUtilities.invokeLater(() -> {
+			final ZoomSupport.ZoomModel model = new ZoomSupport.ZoomModel(
+				ZoomSupport.MIN_TABLE_ZOOM,
+				ZoomSupport.MAX_TABLE_ZOOM,
+				ZoomSupport.TABLE_STEP_FACTOR);
+			final JTabbedPane pane = new JTabbedPane();
+			for (int i = 0; i < contents.size(); i++) {
+				final Object item = contents.get(i);
+				if (item instanceof String) {
+					final JTextArea text = new JTextArea((String) item);
+					text.setEditable(false);
+					text.setLineWrap(true);
+					text.setWrapStyleWord(true);
+					pane.addTab(names.get(i), new ZoomSupport.ZoomableTextView(text, model).getComponent());
+				}
+				else if (item instanceof GenericTable) {
+					final JTable widget = buildTable((GenericTable) item);
+					pane.addTab(names.get(i), new ZoomSupport.ZoomableTableView(widget, model).getComponent());
+				}
+			}
+			openZoomableFrame("CurveAlign tables", pane, model, null, 40);
+		});
 	}
 
 	private static void addImage(
 		final List<String> names,
-		final List<JComponent> tabs,
+		final List<BufferedImage> rendered,
 		final String title,
 		final Dataset dataset)
 	{
 		if (dataset == null) return;
 		names.add(title);
-		final JLabel view = new JLabel(new ImageIcon(toBufferedImage(dataset)));
-		view.setHorizontalAlignment(SwingConstants.CENTER);
-		tabs.add(new JScrollPane(view));
+		rendered.add(toBufferedImage(dataset));
 	}
 
-	private static void addTable(
+	private static void addTableContent(
 		final List<String> names,
-		final List<JComponent> tabs,
+		final List<Object> contents,
 		final String title,
 		final GenericTable table)
 	{
 		if (table == null) return;
 		names.add(title);
+		contents.add(table);
+	}
+
+	private static JTable buildTable(final GenericTable table) {
 		final String[] headers = new String[table.getColumnCount()];
 		for (int column = 0; column < headers.length; column++) {
 			headers[column] = table.getColumnHeader(column);
@@ -174,7 +216,7 @@ final class ResultWindows {
 		final JTable widget = new JTable(model);
 		widget.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
 		widget.setAutoCreateRowSorter(true);
-		tabs.add(new JScrollPane(widget));
+		return widget;
 	}
 
 	private static Object displayValue(final Object value) {
@@ -269,25 +311,21 @@ final class ResultWindows {
 		return (int) Math.round(value);
 	}
 
-	private static void show(
+	private static void openZoomableFrame(
 		final String title,
-		final List<String> names,
-		final List<JComponent> tabs,
+		final JTabbedPane pane,
+		final ZoomSupport.ZoomModel model,
+		final Runnable fitAction,
 		final int offset)
 	{
-		if (tabs.isEmpty()) return;
-		SwingUtilities.invokeLater(() -> {
-			final JFrame frame = new JFrame(title);
-			frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-			final JTabbedPane pane = new JTabbedPane();
-			for (int i = 0; i < tabs.size(); i++) {
-				pane.addTab(names.get(i), tabs.get(i));
-			}
-			frame.getContentPane().add(pane, BorderLayout.CENTER);
-			frame.setSize(980, 760);
-			frame.setLocationByPlatform(true);
-			frame.setLocation(frame.getX() + offset, frame.getY() + offset);
-			frame.setVisible(true);
-		});
+		final JFrame frame = new JFrame(title);
+		frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+		frame.getContentPane().add(ZoomSupport.createToolbar(model, fitAction), BorderLayout.NORTH);
+		frame.getContentPane().add(pane, BorderLayout.CENTER);
+		ZoomSupport.installKeyBindings(frame.getRootPane(), model, fitAction);
+		frame.setSize(980, 760);
+		frame.setLocationByPlatform(true);
+		frame.setLocation(frame.getX() + offset, frame.getY() + offset);
+		frame.setVisible(true);
 	}
 }

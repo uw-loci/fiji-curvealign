@@ -13,7 +13,9 @@ CurveLab itself is not distributed with this plugin.
 In Fiji, run **Plugins > CurveAlign > Curvelets**, choose a 2D scalar input image, and
 select the tme-quant checkout's `.venv` directory as the Python environment.
 The dialog's **Outputs to show** section has an Images column and a Tables column. Checked results open in two windows,
-**CurveAlign images** and **CurveAlign tables**, with one tab per result. Unchecked
+**CurveAlign images** and **CurveAlign tables**, with one tab per result. Both windows support zooming across all tabs
+via `Cmd`/`Ctrl` + `+`/`-`/`0`, `Cmd`/`Ctrl` + scroll wheel, mouse side-scroll wheel (toggleable via **Side-scroll zooms**),
+trackpad pinch-to-zoom, and the zoom toolbar buttons (plus click-and-drag panning and **Fit** on images). Unchecked
 results are not shown. When a boundary mask is used, the boundary summary can be
 included. FIRE modes additionally require a CT-FIRE results directory; boundary
 analysis accepts a matching 2D mask.
