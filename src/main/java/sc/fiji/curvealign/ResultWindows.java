@@ -103,14 +103,16 @@ final class ResultWindows {
 		if (rendered.isEmpty()) return;
 
 		SwingUtilities.invokeLater(() -> {
-			final ZoomSupport.ZoomModel model = new ZoomSupport.ZoomModel(
+			final ZoomSupport.ZoomModel zoomModel = new ZoomSupport.ZoomModel(
 				ZoomSupport.MIN_IMAGE_ZOOM,
 				ZoomSupport.MAX_IMAGE_ZOOM,
 				ZoomSupport.IMAGE_STEP_FACTOR);
+			final RotationSupport.RotationModel rotationModel = new RotationSupport.RotationModel();
 			final List<ZoomSupport.ZoomableImageView> views = new ArrayList<>();
 			final List<JComponent> tabs = new ArrayList<>();
 			for (final BufferedImage image : rendered) {
-				final ZoomSupport.ZoomableImageView view = new ZoomSupport.ZoomableImageView(image, model);
+				final ZoomSupport.ZoomableImageView view = new ZoomSupport.ZoomableImageView(
+					image, zoomModel, rotationModel);
 				views.add(view);
 				tabs.add(view.getComponent());
 			}
@@ -124,7 +126,7 @@ final class ResultWindows {
 					views.get(index).fitToViewport();
 				}
 			};
-			openZoomableFrame("CurveAlign images", pane, model, fitSelected, 0);
+			openZoomableFrame("CurveAlign images", pane, zoomModel, fitSelected, rotationModel, 0);
 		});
 	}
 
@@ -167,7 +169,7 @@ final class ResultWindows {
 					pane.addTab(names.get(i), new ZoomSupport.ZoomableTableView(widget, model).getComponent());
 				}
 			}
-			openZoomableFrame("CurveAlign tables", pane, model, null, 40);
+			openZoomableFrame("CurveAlign tables", pane, model, null, null, 40);
 		});
 	}
 
@@ -316,13 +318,14 @@ final class ResultWindows {
 		final JTabbedPane pane,
 		final ZoomSupport.ZoomModel model,
 		final Runnable fitAction,
+		final RotationSupport.RotationModel rotationModel,
 		final int offset)
 	{
 		final JFrame frame = new JFrame(title);
 		frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-		frame.getContentPane().add(ZoomSupport.createToolbar(model, fitAction), BorderLayout.NORTH);
+		frame.getContentPane().add(ZoomSupport.createToolbar(model, fitAction, rotationModel), BorderLayout.NORTH);
 		frame.getContentPane().add(pane, BorderLayout.CENTER);
-		ZoomSupport.installKeyBindings(frame.getRootPane(), model, fitAction);
+		ZoomSupport.installKeyBindings(frame.getRootPane(), model, fitAction, rotationModel);
 		frame.setSize(980, 760);
 		frame.setLocationByPlatform(true);
 		frame.setLocation(frame.getX() + offset, frame.getY() + offset);

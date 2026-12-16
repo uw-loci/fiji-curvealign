@@ -164,12 +164,25 @@ final class ZoomSupport {
 		final double minZoom,
 		final double maxZoom)
 	{
-		if (imageWidth <= 0 || imageHeight <= 0 || viewportWidth <= 0 || viewportHeight <= 0) {
+		return computeFitZoom(
+			(double) imageWidth, (double) imageHeight,
+			viewportWidth, viewportHeight, minZoom, maxZoom);
+	}
+
+	static double computeFitZoom(
+		final double contentWidth,
+		final double contentHeight,
+		final int viewportWidth,
+		final int viewportHeight,
+		final double minZoom,
+		final double maxZoom)
+	{
+		if (contentWidth <= 0.0 || contentHeight <= 0.0 || viewportWidth <= 0 || viewportHeight <= 0) {
 			return 1.0;
 		}
 		final double scale = Math.min(
-			(double) viewportWidth / imageWidth,
-			(double) viewportHeight / imageHeight);
+			viewportWidth / contentWidth,
+			viewportHeight / contentHeight);
 		return Math.max(minZoom, Math.min(maxZoom, scale));
 	}
 
@@ -191,6 +204,14 @@ final class ZoomSupport {
 	}
 
 	static JPanel createToolbar(final ZoomModel model, final Runnable fitAction) {
+		return createToolbar(model, fitAction, null);
+	}
+
+	static JPanel createToolbar(
+		final ZoomModel model,
+		final Runnable fitAction,
+		final RotationSupport.RotationModel rotationModel)
+	{
 		final JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 4));
 		final Color divider = UIManager.getColor("Separator.foreground");
 		bar.setBorder(BorderFactory.createMatteBorder(
@@ -230,6 +251,10 @@ final class ZoomSupport {
 		sideScrollBox.addActionListener(e -> model.setSideScrollZooms(sideScrollBox.isSelected()));
 		bar.add(sideScrollBox);
 
+		if (rotationModel != null) {
+			RotationSupport.addToolbarControls(bar, rotationModel);
+		}
+
 		model.addListener(z -> resetButton.setText(formatPercent(z)));
 		return bar;
 	}
@@ -238,6 +263,15 @@ final class ZoomSupport {
 		final JRootPane rootPane,
 		final ZoomModel model,
 		final Runnable fitAction)
+	{
+		installKeyBindings(rootPane, model, fitAction, null);
+	}
+
+	static void installKeyBindings(
+		final JRootPane rootPane,
+		final ZoomModel model,
+		final Runnable fitAction,
+		final RotationSupport.RotationModel rotationModel)
 	{
 		final InputMap inputMap = rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW);
 		final ActionMap actionMap = rootPane.getActionMap();
@@ -296,6 +330,9 @@ final class ZoomSupport {
 				}
 			});
 		}
+		if (rotationModel != null) {
+			RotationSupport.installKeyBindings(rootPane, rotationModel);
+		}
 	}
 
 	/**
@@ -306,6 +343,15 @@ final class ZoomSupport {
 		final JScrollPane scrollPane,
 		final ZoomModel model,
 		final BiConsumer<Double, Point> factorZoomAtViewportPoint)
+	{
+		installWheelZoom(scrollPane, model, factorZoomAtViewportPoint, null);
+	}
+
+	static void installWheelZoom(
+		final JScrollPane scrollPane,
+		final ZoomModel model,
+		final BiConsumer<Double, Point> factorZoomAtViewportPoint,
+		final DoubleConsumer rotateByWheel)
 	{
 		final MouseWheelListener[] existing = scrollPane.getMouseWheelListeners();
 		for (final MouseWheelListener listener : existing) {
@@ -319,6 +365,15 @@ final class ZoomSupport {
 					final Point anchor = SwingUtilities.convertPoint(
 						event.getComponent(), event.getPoint(), scrollPane.getViewport());
 					factorZoomAtViewportPoint.accept(wheelZoomFactor(rotation), anchor);
+				}
+				event.consume();
+				return;
+			}
+			if (rotateByWheel != null && RotationSupport.isRotateWheelEvent(event)) {
+				double rotation = event.getPreciseWheelRotation();
+				if (rotation == 0.0) rotation = event.getWheelRotation();
+				if (rotation != 0.0) {
+					rotateByWheel.accept(rotation);
 				}
 				event.consume();
 				return;
@@ -371,19 +426,32 @@ final class ZoomSupport {
 	static final class ZoomableImageView {
 		private final BufferedImage image;
 		private final ZoomModel model;
+		private final RotationSupport.RotationModel rotationModel;
 		private final ImageCanvasPanel canvas;
 		private final JScrollPane scrollPane;
 		private Point pendingAnchor;
 
 		ZoomableImageView(final BufferedImage image, final ZoomModel model) {
+			this(image, model, new RotationSupport.RotationModel());
+		}
+
+		ZoomableImageView(
+			final BufferedImage image,
+			final ZoomModel model,
+			final RotationSupport.RotationModel rotationModel)
+		{
 			this.image = image;
 			this.model = model;
+			this.rotationModel = rotationModel;
 			this.canvas = new ImageCanvasPanel(image);
 			this.scrollPane = new JScrollPane(canvas);
-			installDragPanning();
-			installWheelZoom(scrollPane, model, this::zoomAtAnchor);
+			installDragInteraction();
+			installWheelZoom(scrollPane, model, this::zoomAtAnchor, rotationModel::rotateByWheel);
 			installPinchGesture(scrollPane, this::zoomAtAnchor);
+			RotationSupport.installRotationGesture(scrollPane, rotationModel::rotateByGesture);
 			model.addListener(this::applyZoom);
+			rotationModel.addListener(this::applyRotation);
+			rotationModel.addSpinModeListener(this::updateCursorForMode);
 		}
 
 		JScrollPane getComponent() {
@@ -392,8 +460,10 @@ final class ZoomSupport {
 
 		void fitToViewport() {
 			final Dimension extent = scrollPane.getViewport().getExtentSize();
+			final double[] bounds = RotationSupport.rotatedBounds(
+				image.getWidth(), image.getHeight(), rotationModel.getAngleDegrees());
 			final double fit = computeFitZoom(
-				image.getWidth(), image.getHeight(),
+				bounds[0], bounds[1],
 				extent.width, extent.height,
 				model.getMinZoom(), model.getMaxZoom());
 			model.setZoom(fit);
@@ -414,71 +484,125 @@ final class ZoomSupport {
 			final Dimension extent = viewport.getExtentSize();
 			final Point oldPos = viewport.getViewPosition();
 			final double oldZoom = canvas.getZoom();
-			final int oldScaledW = scaledLength(image.getWidth(), oldZoom);
-			final int oldScaledH = scaledLength(image.getHeight(), oldZoom);
-			final int oldOffsetX = Math.max(0, (Math.max(extent.width, oldScaledW) - oldScaledW) / 2);
-			final int oldOffsetY = Math.max(0, (Math.max(extent.height, oldScaledH) - oldScaledH) / 2);
+			final double angle = canvas.getAngleDegrees();
+			final Dimension oldScaled = RotationSupport.scaledRotatedSize(
+				image.getWidth(), image.getHeight(), angle, oldZoom);
+			final int oldOffsetX = Math.max(0, (Math.max(extent.width, oldScaled.width) - oldScaled.width) / 2);
+			final int oldOffsetY = Math.max(0, (Math.max(extent.height, oldScaled.height) - oldScaled.height) / 2);
 
 			final Point anchor = pendingAnchor != null
 				? pendingAnchor
 				: new Point(extent.width / 2, extent.height / 2);
 
 			canvas.setZoom(newZoom);
-			final int newScaledW = scaledLength(image.getWidth(), newZoom);
-			final int newScaledH = scaledLength(image.getHeight(), newZoom);
-			final int newOffsetX = Math.max(0, (Math.max(extent.width, newScaledW) - newScaledW) / 2);
-			final int newOffsetY = Math.max(0, (Math.max(extent.height, newScaledH) - newScaledH) / 2);
+			final Dimension newScaled = RotationSupport.scaledRotatedSize(
+				image.getWidth(), image.getHeight(), angle, newZoom);
+			final int newOffsetX = Math.max(0, (Math.max(extent.width, newScaled.width) - newScaled.width) / 2);
+			final int newOffsetY = Math.max(0, (Math.max(extent.height, newScaled.height) - newScaled.height) / 2);
 
 			final int newX = anchoredViewPosition(
-				oldPos.x, anchor.x, oldOffsetX, oldZoom, newOffsetX, newZoom, newScaledW, extent.width);
+				oldPos.x, anchor.x, oldOffsetX, oldZoom, newOffsetX, newZoom, newScaled.width, extent.width);
 			final int newY = anchoredViewPosition(
-				oldPos.y, anchor.y, oldOffsetY, oldZoom, newOffsetY, newZoom, newScaledH, extent.height);
+				oldPos.y, anchor.y, oldOffsetY, oldZoom, newOffsetY, newZoom, newScaled.height, extent.height);
 
 			canvas.revalidate();
 			viewport.setViewPosition(new Point(newX, newY));
 			canvas.repaint();
 		}
 
-		private void installDragPanning() {
-			final MouseAdapter panner = new MouseAdapter() {
-				private Point dragStartOnScreen;
+		private void applyRotation(final double newAngle) {
+			final JViewport viewport = scrollPane.getViewport();
+			final Dimension extent = viewport.getExtentSize();
+			final Point oldPos = viewport.getViewPosition();
+			final double zoom = canvas.getZoom();
+			final double oldAngle = canvas.getAngleDegrees();
+			final Dimension oldScaled = RotationSupport.scaledRotatedSize(
+				image.getWidth(), image.getHeight(), oldAngle, zoom);
+
+			canvas.setAngleDegrees(newAngle);
+			final Dimension newScaled = RotationSupport.scaledRotatedSize(
+				image.getWidth(), image.getHeight(), newAngle, zoom);
+			final Point newPos = RotationSupport.rotatedViewPosition(
+				oldPos, extent,
+				oldScaled.width, oldScaled.height,
+				newScaled.width, newScaled.height,
+				newAngle - oldAngle);
+
+			canvas.revalidate();
+			viewport.setViewPosition(newPos);
+			canvas.repaint();
+		}
+
+		private void updateCursorForMode(final boolean spinMode) {
+			canvas.setCursor(spinMode
+				? Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR)
+				: Cursor.getDefaultCursor());
+		}
+
+		private void installDragInteraction() {
+			final MouseAdapter interaction = new MouseAdapter() {
+				private boolean spinning;
+				private double spinCenterScreenX;
+				private double spinCenterScreenY;
+				private double lastSpinAngleRad;
+				private Point panStartOnScreen;
 				private Point viewStart;
 
 				@Override
 				public void mousePressed(final MouseEvent e) {
+					if (RotationSupport.isSpinDragEvent(e, rotationModel.isSpinDragMode())) {
+						final JViewport viewport = scrollPane.getViewport();
+						final Point vpScreen = viewport.getLocationOnScreen();
+						final Dimension extent = viewport.getExtentSize();
+						spinCenterScreenX = vpScreen.x + extent.width / 2.0;
+						spinCenterScreenY = vpScreen.y + extent.height / 2.0;
+						final Point mouse = e.getLocationOnScreen();
+						lastSpinAngleRad = Math.atan2(mouse.y - spinCenterScreenY, mouse.x - spinCenterScreenX);
+						spinning = true;
+						canvas.setCursor(Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR));
+						return;
+					}
 					if (!SwingUtilities.isLeftMouseButton(e)) return;
-					dragStartOnScreen = e.getLocationOnScreen();
+					panStartOnScreen = e.getLocationOnScreen();
 					viewStart = scrollPane.getViewport().getViewPosition();
 					canvas.setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
 				}
 
 				@Override
 				public void mouseDragged(final MouseEvent e) {
-					if (dragStartOnScreen == null || viewStart == null) return;
+					if (spinning) {
+						final Point now = e.getLocationOnScreen();
+						final double dx = now.x - spinCenterScreenX;
+						final double dy = now.y - spinCenterScreenY;
+						if (Math.hypot(dx, dy) < 4.0) return;
+						final double angleRad = Math.atan2(dy, dx);
+						final double deltaDeg = RotationSupport.angularDeltaDegrees(lastSpinAngleRad, angleRad);
+						lastSpinAngleRad = angleRad;
+						rotationModel.rotateBy(deltaDeg);
+						return;
+					}
+					if (panStartOnScreen == null || viewStart == null) return;
 					final Point now = e.getLocationOnScreen();
 					final JViewport viewport = scrollPane.getViewport();
 					final Dimension extent = viewport.getExtentSize();
 					final Dimension viewSize = canvas.getPreferredSize();
 					final int maxX = Math.max(0, viewSize.width - extent.width);
 					final int maxY = Math.max(0, viewSize.height - extent.height);
-					final int nextX = Math.max(0, Math.min(maxX, viewStart.x - (now.x - dragStartOnScreen.x)));
-					final int nextY = Math.max(0, Math.min(maxY, viewStart.y - (now.y - dragStartOnScreen.y)));
+					final int nextX = Math.max(0, Math.min(maxX, viewStart.x - (now.x - panStartOnScreen.x)));
+					final int nextY = Math.max(0, Math.min(maxY, viewStart.y - (now.y - panStartOnScreen.y)));
 					viewport.setViewPosition(new Point(nextX, nextY));
 				}
 
 				@Override
 				public void mouseReleased(final MouseEvent e) {
-					dragStartOnScreen = null;
+					spinning = false;
+					panStartOnScreen = null;
 					viewStart = null;
-					canvas.setCursor(Cursor.getDefaultCursor());
+					updateCursorForMode(rotationModel.isSpinDragMode());
 				}
 			};
-			canvas.addMouseListener(panner);
-			canvas.addMouseMotionListener(panner);
-		}
-
-		private static int scaledLength(final int pixels, final double zoom) {
-			return Math.max(1, (int) Math.round(pixels * zoom));
+			canvas.addMouseListener(interaction);
+			canvas.addMouseMotionListener(interaction);
 		}
 	}
 
@@ -486,6 +610,7 @@ final class ZoomSupport {
 		private static final long serialVersionUID = 1L;
 		private final BufferedImage image;
 		private double zoom = 1.0;
+		private double angleDegrees = 0.0;
 
 		ImageCanvasPanel(final BufferedImage image) {
 			this.image = image;
@@ -499,11 +624,18 @@ final class ZoomSupport {
 			this.zoom = zoom;
 		}
 
+		double getAngleDegrees() {
+			return angleDegrees;
+		}
+
+		void setAngleDegrees(final double angleDegrees) {
+			this.angleDegrees = angleDegrees;
+		}
+
 		@Override
 		public Dimension getPreferredSize() {
-			return new Dimension(
-				Math.max(1, (int) Math.round(image.getWidth() * zoom)),
-				Math.max(1, (int) Math.round(image.getHeight() * zoom)));
+			return RotationSupport.scaledRotatedSize(
+				image.getWidth(), image.getHeight(), angleDegrees, zoom);
 		}
 
 		@Override
@@ -511,15 +643,21 @@ final class ZoomSupport {
 			super.paintComponent(graphics);
 			final Graphics2D g2 = (Graphics2D) graphics.create();
 			try {
-				final Object interpolation = zoom >= 2.0
+				final boolean rightAngle = RotationSupport.isRightAngle(angleDegrees);
+				final Object interpolation = zoom >= 2.0 && rightAngle
 					? RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR
 					: RenderingHints.VALUE_INTERPOLATION_BILINEAR;
 				g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, interpolation);
-				final int drawW = Math.max(1, (int) Math.round(image.getWidth() * zoom));
-				final int drawH = Math.max(1, (int) Math.round(image.getHeight() * zoom));
-				final int x = Math.max(0, (getWidth() - drawW) / 2);
-				final int y = Math.max(0, (getHeight() - drawH) / 2);
-				g2.drawImage(image, x, y, drawW, drawH, null);
+				if (!rightAngle) {
+					g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+				}
+				g2.translate(getWidth() / 2.0, getHeight() / 2.0);
+				if (angleDegrees != 0.0) {
+					g2.rotate(Math.toRadians(angleDegrees));
+				}
+				g2.scale(zoom, zoom);
+				g2.translate(-image.getWidth() / 2.0, -image.getHeight() / 2.0);
+				g2.drawImage(image, 0, 0, null);
 			}
 			finally {
 				g2.dispose();
