@@ -15,14 +15,14 @@ import org.apposed.appose.Service;
 import org.apposed.appose.Service.Task;
 import org.apposed.appose.Service.TaskStatus;
 import org.apposed.appose.TaskEvent;
-import org.scijava.ItemIO;
+import org.scijava.Initializable;
 import org.scijava.command.Command;
 import org.scijava.command.CommandService;
 import org.scijava.plugin.Parameter;
 import org.scijava.plugin.Plugin;
 import org.scijava.prefs.PrefService;
+import org.scijava.table.GenericTable;
 import org.scijava.task.TaskService;
-import org.scijava.ui.UIService;
 
 import net.imagej.Dataset;
 import net.imagej.DatasetService;
@@ -42,7 +42,7 @@ import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.ImgUtil;
 
 @Plugin(type = Command.class, menuPath = "Plugins>CurveAlign>Curvelets")
-public class CurveletsCommand implements Command {
+public class CurveletsCommand implements Command, Initializable {
 	@Parameter
 	private Dataset inputImage;
 
@@ -53,7 +53,11 @@ public class CurveletsCommand implements Command {
 		description = "Only used when Use boundary mask is enabled.")
 	private Dataset boundaryMask;
 
-	@Parameter(label = "Analysis output directory (tables and plots)", style = "directory")
+	@Parameter(label = "Save analysis files to disk")
+	private boolean saveAnalysisFiles;
+
+	@Parameter(label = "Output directory", style = "directory", required = false,
+		description = "Used only when Save analysis files to disk is enabled.")
 	private File outputDirectory;
 
 	@Parameter(label = "Curvelet coefficients to keep", min = "0.0", max = "1.0")
@@ -68,23 +72,11 @@ public class CurveletsCommand implements Command {
 	@Parameter(label = "Boundary distance threshold (pixels)", min = "0")
 	private double distanceThreshold = 100.0;
 
-	@Parameter(type = ItemIO.OUTPUT, label = "Overlay")
-	private Dataset overlay;
-
-	@Parameter(type = ItemIO.OUTPUT, label = "Heatmap")
-	private Dataset heatmap;
-
-	@Parameter(type = ItemIO.OUTPUT, label = "Reconstruction", required = false)
-	private Dataset reconstruction;
-
-	@Parameter(type = ItemIO.OUTPUT, label = "Fiber summary")
-	private String summary;
+	@Parameter(label = "", persist = false)
+	private ShownOutputs shownOutputs = new ShownOutputs();
 
 	@Parameter
 	private DatasetService datasetService;
-
-	@Parameter(required = false)
-	private UIService uiService;
 
 	@Parameter
 	private PrefService prefService;
@@ -96,7 +88,15 @@ public class CurveletsCommand implements Command {
 	private CommandService commandService;
 
 	@Override
+	public void initialize() {
+		if (shownOutputs == null) shownOutputs = new ShownOutputs();
+		shownOutputs.read(prefService.get(getClass(), ShownOutputs.PREFERENCE_KEY));
+	}
+
+	@Override
 	public void run() {
+		if (shownOutputs == null) shownOutputs = new ShownOutputs();
+		prefService.put(getClass(), ShownOutputs.PREFERENCE_KEY, shownOutputs.write());
 		final File pythonEnvironment = configuredPythonEnvironment();
 		validateInputs(pythonEnvironment);
 		final Img<FloatType> image = asFloatImage(inputImage);
@@ -111,7 +111,8 @@ public class CurveletsCommand implements Command {
 			inputs.put("img", sharedImage.ndArray());
 			inputs.put("boundary_mask", sharedMask == null ? null : sharedMask.ndArray());
 			inputs.put("img_name", imageName());
-			inputs.put("output_dir", outputDirectory.getAbsolutePath());
+			inputs.put("save_files", saveAnalysisFiles);
+			inputs.put("output_dir", saveAnalysisFiles ? outputDirectory.getAbsolutePath() : null);
 			inputs.put("keep", keep);
 			inputs.put("fiber_mode", fiberMode);
 			inputs.put("fire_dir", fireDirectory == null ? null : fireDirectory.getAbsolutePath());
@@ -135,18 +136,19 @@ public class CurveletsCommand implements Command {
 				throw new IllegalStateException("CurveAlign Python task failed: " + task.error);
 			}
 			statusTask.setStatusMessage("Copying CurveAlign results into Fiji...");
-			overlay = copyColorImage((NDArray) task.outputs.get("overlay"), "Curvelets overlay");
-			heatmap = copyColorImage((NDArray) task.outputs.get("heatmap"), "Curvelets heatmap");
-			final NDArray reconstructionArray = (NDArray) task.outputs.get("reconstruction");
-			if (reconstructionArray != null) {
-				reconstruction = copyFloatImage(reconstructionArray, "Curvelet reconstruction");
-			}
-			summary = (String) task.outputs.get("summary");
-			if (uiService != null) {
-				uiService.show(overlay);
-				uiService.show(heatmap);
-				if (reconstruction != null) uiService.show(reconstruction);
-			}
+			final Dataset overlay = shownColor(
+				(NDArray) task.outputs.get("overlay"), "Overlay", shownOutputs.overlay);
+			final Dataset heatmap = shownColor(
+				(NDArray) task.outputs.get("heatmap"), "Heatmap", shownOutputs.heatmap);
+			final Dataset reconstruction = shownFloat(
+				(NDArray) task.outputs.get("reconstruction"), "Reconstruction", shownOutputs.reconstruction);
+			final String summary = shownOutputs.summary ? (String) task.outputs.get("summary") : null;
+			final GenericTable fiberFeatures = shownTable("fiber_features", shownOutputs.fiberFeatures, task);
+			final GenericTable angleHistogram = shownTable("angle_histogram", shownOutputs.angleHistogram, task);
+			final GenericTable heatmapValues = shownTable("heatmap_values", shownOutputs.heatmapValues, task);
+			final GenericTable boundarySummary = shownTable("boundary_summary", shownOutputs.boundarySummary, task);
+			ResultWindows.showImages(overlay, heatmap, reconstruction);
+			ResultWindows.showTables(summary, fiberFeatures, angleHistogram, heatmapValues, boundarySummary);
 			statusTask.setStatusMessage("CurveAlign complete");
 		}
 		catch (final InterruptedException e) {
@@ -163,6 +165,35 @@ public class CurveletsCommand implements Command {
 			sharedImage.close();
 			if (sharedMask != null) sharedMask.close();
 		}
+	}
+
+	private Dataset shownColor(final NDArray array, final String name, final boolean show) {
+		if (array == null) return null;
+		if (!show) {
+			discardOutputArray(array);
+			return null;
+		}
+		return copyColorImage(array, name);
+	}
+
+	private Dataset shownFloat(final NDArray array, final String name, final boolean show) {
+		if (array == null) return null;
+		if (!show) {
+			discardOutputArray(array);
+			return null;
+		}
+		return copyFloatImage(array, name);
+	}
+
+	private static GenericTable shownTable(final String key, final boolean show, final Task task) {
+		if (!show) return null;
+		final Object payload = task.outputs.get(key);
+		return payload == null ? null : ResultTables.fromApposePayload(payload);
+	}
+
+	private static void discardOutputArray(final NDArray array) {
+		array.shm().unlinkOnClose(true);
+		array.close();
 	}
 
 	private Dataset copyColorImage(final NDArray array, final String name) {
@@ -252,11 +283,32 @@ public class CurveletsCommand implements Command {
 		if (!ConfigurePythonEnvironmentCommand.isPythonEnvironment(pythonEnvironment)) {
 			throw new IllegalArgumentException("Python environment directory does not exist: " + pythonEnvironment);
 		}
-		if (!outputDirectory.isDirectory() && !outputDirectory.mkdirs()) {
-			throw new IllegalArgumentException("Could not create output directory: " + outputDirectory);
-		}
+		validateOutputDirectory(saveAnalysisFiles, outputDirectory);
+		ResultWindows.validateShownOutputs(
+			shownOutputs.overlay,
+			shownOutputs.heatmap,
+			shownOutputs.reconstruction,
+			shownOutputs.summary,
+			shownOutputs.fiberFeatures,
+			shownOutputs.angleHistogram,
+			shownOutputs.heatmapValues,
+			shownOutputs.boundarySummary,
+			fiberMode == 0,
+			useBoundaryMask,
+			saveAnalysisFiles);
 		if (fiberMode != 0 && (fireDirectory == null || !fireDirectory.isDirectory())) {
 			throw new IllegalArgumentException("FIRE modes require a CT-FIRE results directory.");
+		}
+	}
+
+	static void validateOutputDirectory(final boolean saveAnalysisFiles, final File outputDirectory) {
+		if (!saveAnalysisFiles) return;
+		if (outputDirectory == null) {
+			throw new IllegalArgumentException(
+				"Choose an output directory, or turn off Save analysis files to disk.");
+		}
+		if (!outputDirectory.isDirectory() && !outputDirectory.mkdirs()) {
+			throw new IllegalArgumentException("Could not create output directory: " + outputDirectory);
 		}
 	}
 
